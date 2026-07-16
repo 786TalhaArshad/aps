@@ -89,7 +89,7 @@ if($_SERVER["REQUEST_METHOD"] == "POST" && isset($_POST['add_purchase'])) {
                     $stock_before_row = mysqli_fetch_assoc($stock_before_res);
                     $stock_before = floatval($stock_before_row['current_stock']) - floatval($quantity);
 
-                    $rate_diff = floatval($rate) - $old_rate;
+                    $rate_diff = floatval($old_rate) - floatval($rate);
                     $gain_loss = $stock_before * $rate_diff;
 
                     if($gain_loss != 0 && $stock_before > 0) {
@@ -98,19 +98,6 @@ if($_SERVER["REQUEST_METHOD"] == "POST" && isset($_POST['add_purchase'])) {
                         // Store in rate_revisions
                         $rr_sql = "INSERT INTO rate_revisions (fuel_type_id, old_rate, new_rate, stock_quantity, gain_loss, status, date_time) VALUES ('$fuel_type_id', $old_rate, $rate, $stock_before, $gain_loss, '$gl_status', '$date_time')";
                         mysqli_query($conn, $rr_sql);
-
-                        // Add to shift cashbook (if open shift exists)
-                        $open_shift = mysqli_fetch_assoc(mysqli_query($conn, "SELECT id FROM shift_entries WHERE status='OPEN' ORDER BY id DESC LIMIT 1"));
-                        if($open_shift) {
-                            $cb_shift_id = $open_shift['id'];
-                            $cb_amount = abs($gain_loss);
-                            $cb_type = ($gain_loss > 0) ? 'inflow' : 'outflow';
-                            $fuel_name_row = mysqli_fetch_assoc(mysqli_query($conn, "SELECT name FROM fuel_types WHERE id='$fuel_type_id'"));
-                            $fuel_name = $fuel_name_row ? $fuel_name_row['name'] : 'Unknown';
-                            $cb_desc = "Rate $gl_status - $fuel_name: $stock_before L × Rs " . number_format($rate_diff, 2) . "/L diff";
-                            $cb_sql = "INSERT INTO shift_cashbook (shift_id, entry_type, amount, transaction_type, reference_id, reference_table, description, date_time, created_by) VALUES ($cb_shift_id, 'fuel_sale', $cb_amount, '$cb_type', $new_purchase_id, 'purchases', '$cb_desc', '$date_time', '" . mysqli_real_escape_string($conn, $_SESSION['username']) . "')";
-                            mysqli_query($conn, $cb_sql);
-                        }
                     }
                 }
 
@@ -367,7 +354,7 @@ if($gl_result) {
         $stock_before = $gl_stock_tracker[$tid] ?? 0;
 
         if(isset($gl_last_rates[$fid])) {
-            $rate_diff = $gl['rate'] - $gl_last_rates[$fid];
+            $rate_diff = $gl_last_rates[$fid] - $gl['rate'];
             $gain_loss = $stock_before * $rate_diff;
             $gain_loss_map[$gl['id']] = $gain_loss;
             if($gain_loss >= 0) $total_gain += $gain_loss; else $total_loss += abs($gain_loss);
@@ -1589,7 +1576,7 @@ function compareRate() {
     
     if(lastRate && lastRate !== '' && currentRate > 0 && currentStock > 0) {
         let lastRateVal = parseFloat(lastRate);
-        let rateDiff = currentRate - lastRateVal;
+        let rateDiff = lastRateVal - currentRate;
         let gainLoss = currentStock * rateDiff;
         let gainLossPercent = ((rateDiff / lastRateVal) * 100).toFixed(1);
         

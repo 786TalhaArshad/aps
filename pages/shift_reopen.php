@@ -118,6 +118,92 @@ if($_SERVER["REQUEST_METHOD"] == "POST" && isset($_POST['save_and_close'])) {
         }
     }
 
+    // Update EXISTING payment received (customer_payments or gp_paid)
+    if(isset($_POST['pr_amount']) && is_array($_POST['pr_amount'])) {
+        foreach($_POST['pr_amount'] as $pr_id => $amt) {
+            $pr_id = intval($pr_id);
+            $amt = floatval($amt);
+            $method = mysqli_real_escape_string($conn, $_POST['pr_method'][$pr_id]);
+            $notes = mysqli_real_escape_string($conn, $_POST['pr_notes'][$pr_id]);
+            $pr_type = $_POST['pr_type'][$pr_id];
+            if($pr_type == 'customer') {
+                mysqli_query($conn, "UPDATE customer_payments SET amount=$amt, payment_method='$method', notes='$notes' WHERE id=$pr_id");
+            } else {
+                mysqli_query($conn, "UPDATE gp_paid SET amount=$amt, payment_method='$method', description='$notes' WHERE id=$pr_id");
+            }
+        }
+    }
+
+    // Insert NEW payment received (customer or GP)
+    if(isset($_POST['new_pr_party']) && is_array($_POST['new_pr_party'])) {
+        foreach($_POST['new_pr_party'] as $i => $party_val) {
+            $party_val = mysqli_real_escape_string($conn, $party_val);
+            $amt = floatval($_POST['new_pr_amount'][$i]);
+            $method = mysqli_real_escape_string($conn, $_POST['new_pr_method'][$i]);
+            $notes = mysqli_real_escape_string($conn, $_POST['new_pr_notes'][$i]);
+            $pr_type = $_POST['new_pr_type'][$i];
+            if($amt > 0 && $party_val !== '') {
+                if($pr_type == 'customer') {
+                    $cust_id = intval($party_val);
+                    mysqli_query($conn, "INSERT INTO customer_payments (customer_id, amount, payment_method, payment_type, transaction_type, notes, date_time) VALUES ($cust_id, $amt, '$method', 'receiving', 'receiving', '$notes', '$shift_date')");
+                } else {
+                    $gp_id = intval($party_val);
+                    $gp_name_r = mysqli_fetch_assoc(mysqli_query($conn, "SELECT gp_name FROM general_parties WHERE id=$gp_id"));
+                    $gp_name = $gp_name_r ? mysqli_real_escape_string($conn, $gp_name_r['gp_name']) : '';
+                    mysqli_query($conn, "INSERT INTO gp_paid (gp_id, gp_name, amount, description, payment_method, date_time, user_name, date_created) VALUES ($gp_id, '$gp_name', $amt, '$notes', '$method', '$shift_date', '{$_SESSION['username']}', NOW())");
+                }
+            }
+        }
+    }
+
+    // Update EXISTING payments paid (supplier_payments / gp_received / employee_ledger / customer_payments cash_advance)
+    if(isset($_POST['pp_amount']) && is_array($_POST['pp_amount'])) {
+        foreach($_POST['pp_amount'] as $pp_id => $amt) {
+            $pp_id = intval($pp_id);
+            $amt = floatval($amt);
+            $method = mysqli_real_escape_string($conn, $_POST['pp_method'][$pp_id]);
+            $notes = mysqli_real_escape_string($conn, $_POST['pp_notes'][$pp_id]);
+            $pp_type = $_POST['pp_type'][$pp_id];
+            if($pp_type == 'supplier') {
+                mysqli_query($conn, "UPDATE supplier_payments SET amount=$amt, payment_method='$method', notes='$notes' WHERE id=$pp_id");
+            } elseif($pp_type == 'gp') {
+                mysqli_query($conn, "UPDATE gp_received SET amount=$amt, payment_method='$method', description='$notes' WHERE id=$pp_id");
+            } elseif($pp_type == 'employee') {
+                mysqli_query($conn, "UPDATE employee_ledger SET amount=$amt, payment_method='$method', description='$notes' WHERE id=$pp_id");
+            } else {
+                mysqli_query($conn, "UPDATE customer_payments SET amount=$amt, payment_method='$method', notes='$notes' WHERE id=$pp_id");
+            }
+        }
+    }
+
+    // Insert NEW payments paid (all 4 types)
+    if(isset($_POST['new_pp_party']) && is_array($_POST['new_pp_party'])) {
+        foreach($_POST['new_pp_party'] as $i => $party_val) {
+            $party_val = mysqli_real_escape_string($conn, $party_val);
+            $amt = floatval($_POST['new_pp_amount'][$i]);
+            $method = mysqli_real_escape_string($conn, $_POST['new_pp_method'][$i]);
+            $notes = mysqli_real_escape_string($conn, $_POST['new_pp_notes'][$i]);
+            $pp_type = $_POST['new_pp_type'][$i];
+            if($amt > 0 && $party_val !== '') {
+                if($pp_type == 'supplier') {
+                    $sid = intval($party_val);
+                    mysqli_query($conn, "INSERT INTO supplier_payments (supplier_id, amount, payment_method, notes, date_time) VALUES ($sid, $amt, '$method', '$notes', '$shift_date')");
+                } elseif($pp_type == 'gp') {
+                    $gid = intval($party_val);
+                    $gn_r = mysqli_fetch_assoc(mysqli_query($conn, "SELECT gp_name FROM general_parties WHERE id=$gid"));
+                    $gn = $gn_r ? mysqli_real_escape_string($conn, $gn_r['gp_name']) : '';
+                    mysqli_query($conn, "INSERT INTO gp_received (gp_id, gp_name, amount, description, payment_method, date_time, user_name, date_created) VALUES ($gid, '$gn', $amt, '$notes', '$method', '$shift_date', '{$_SESSION['username']}', NOW())");
+                } elseif($pp_type == 'employee') {
+                    $eid = intval($party_val);
+                    mysqli_query($conn, "INSERT INTO employee_ledger (employee_id, entry_type, amount, payment_method, bank_id, description, date_time) VALUES ($eid, 'Salary', $amt, '$method', NULL, '$notes', '$shift_date')");
+                } else {
+                    $cid = intval($party_val);
+                    mysqli_query($conn, "INSERT INTO customer_payments (customer_id, amount, payment_method, payment_type, transaction_type, notes, date_time) VALUES ($cid, $amt, '$method', 'cash_advance', 'cash_advance', '$notes', '$shift_date')");
+                }
+            }
+        }
+    }
+
     // Close the shift
     mysqli_query($conn, "UPDATE shift_entries SET status='CLOSED' WHERE id=$shift_id AND status='OPEN'");
 
@@ -130,6 +216,8 @@ $all_fuel_types = mysqli_query($conn, "SELECT id, name, sale_price FROM fuel_typ
 $all_tanks = mysqli_query($conn, "SELECT id, tank_name, fuel_type_id FROM tanks ORDER BY tank_name");
 $all_suppliers = mysqli_query($conn, "SELECT id, name FROM suppliers ORDER BY name");
 $all_customers = mysqli_query($conn, "SELECT id, name FROM customers ORDER BY name");
+$all_gps = mysqli_query($conn, "SELECT id, gp_name FROM general_parties ORDER BY gp_name");
+$all_employees = mysqli_query($conn, "SELECT id, employee_name FROM employees ORDER BY employee_name");
 
 // ─── Fetch all data for this shift ───
 
@@ -165,16 +253,96 @@ $credit_sql = "SELECT cs.*, c.name as customer_name, ft.name as fuel_name
                ORDER BY cs.id DESC";
 $credit_result = mysqli_query($conn, $credit_sql);
 
+// Payment received (customer_payments, transaction_type='receiving', linked by date_time)
+$payment_received_sql = "SELECT cp.*, c.name as party_name, 'customer' as record_type
+                        FROM customer_payments cp
+                        LEFT JOIN customers c ON cp.customer_id = c.id
+                        WHERE cp.transaction_type='receiving' AND cp.date_time='$shift_date'
+                        ORDER BY cp.id DESC";
+$payment_received_result = mysqli_query($conn, $payment_received_sql);
+
+// GP received (gp_paid, linked by date_time)
+$gp_paid_sql = "SELECT gp.*, gp.gp_name as party_name, 'gp' as record_type
+               FROM gp_paid gp
+               WHERE gp.date_time='$shift_date'
+               ORDER BY gp.id DESC";
+$gp_paid_result = mysqli_query($conn, $gp_paid_sql);
+
+// Combine customer payments + GP payments into one array
+$all_received = array();
+if($payment_received_result) {
+    mysqli_data_seek($payment_received_result, 0);
+    while($row = mysqli_fetch_assoc($payment_received_result)) { $row['table_id'] = $row['id']; $all_received[] = $row; }
+}
+if($gp_paid_result) {
+    mysqli_data_seek($gp_paid_result, 0);
+    while($row = mysqli_fetch_assoc($gp_paid_result)) { $row['table_id'] = $row['id']; $all_received[] = $row; }
+}
+
+// Payments paid (supplier_payments, linked by date_time)
+$payment_paid_sql = "SELECT sp.*, s.name as party_name, 'supplier' as record_type
+                    FROM supplier_payments sp
+                    LEFT JOIN suppliers s ON sp.supplier_id = s.id
+                    WHERE sp.date_time='$shift_date'
+                    ORDER BY sp.id DESC";
+$payment_paid_result = mysqli_query($conn, $payment_paid_sql);
+
+// GP received (gp_received, linked by date_time)
+$gp_received_sql = "SELECT gr.*, gr.gp_name as party_name, 'gp' as record_type
+                   FROM gp_received gr
+                   WHERE gr.date_time='$shift_date'
+                   ORDER BY gr.id DESC";
+$gp_received_result = mysqli_query($conn, $gp_received_sql);
+
+// Employee ledger (employee_ledger, linked by date_time)
+$emp_ledger_sql = "SELECT el.*, e.employee_name as party_name, 'employee' as record_type
+                  FROM employee_ledger el
+                  LEFT JOIN employees e ON el.employee_id = e.id
+                  WHERE el.date_time='$shift_date'
+                  ORDER BY el.id DESC";
+$emp_ledger_result = mysqli_query($conn, $emp_ledger_sql);
+
+// Customer cash advance (customer_payments, transaction_type='cash_advance', linked by date_time)
+$cust_advance_sql = "SELECT cp.*, c.name as party_name, 'customer' as record_type
+                    FROM customer_payments cp
+                    LEFT JOIN customers c ON cp.customer_id = c.id
+                    WHERE cp.transaction_type='cash_advance' AND cp.date_time='$shift_date'
+                    ORDER BY cp.id DESC";
+$cust_advance_result = mysqli_query($conn, $cust_advance_sql);
+
+// Combine all payments paid into one array
+$all_paid = array();
+if($payment_paid_result) {
+    mysqli_data_seek($payment_paid_result, 0);
+    while($row = mysqli_fetch_assoc($payment_paid_result)) { $row['table_id'] = $row['id']; $all_paid[] = $row; }
+}
+if($gp_received_result) {
+    mysqli_data_seek($gp_received_result, 0);
+    while($row = mysqli_fetch_assoc($gp_received_result)) { $row['table_id'] = $row['id']; $all_paid[] = $row; }
+}
+if($emp_ledger_result) {
+    mysqli_data_seek($emp_ledger_result, 0);
+    while($row = mysqli_fetch_assoc($emp_ledger_result)) { $row['table_id'] = $row['id']; $row['description'] = $row['description'] ?? ''; $all_paid[] = $row; }
+}
+if($cust_advance_result) {
+    mysqli_data_seek($cust_advance_result, 0);
+    while($row = mysqli_fetch_assoc($cust_advance_result)) { $row['table_id'] = $row['id']; $row['description'] = $row['notes'] ?? ''; $all_paid[] = $row; }
+}
+
 // Totals for summary
 $total_sales = 0;
 $total_purchases = 0;
 $total_expenses = 0;
 $total_credit = 0;
+$total_payment_received = 0;
+$total_payment_paid = 0;
 
 if($nozzle_result) { mysqli_data_seek($nozzle_result, 0); while($r = mysqli_fetch_assoc($nozzle_result)) $total_sales += $r['sale_liters'] * ($r['sale_price'] ?? 0); }
 if($purchase_result) { mysqli_data_seek($purchase_result, 0); while($r = mysqli_fetch_assoc($purchase_result)) $total_purchases += $r['total_amount']; }
 if($expense_result) { mysqli_data_seek($expense_result, 0); while($r = mysqli_fetch_assoc($expense_result)) $total_expenses += $r['amount'] ?? $r['expense_amount']; }
 if($credit_result) { mysqli_data_seek($credit_result, 0); while($r = mysqli_fetch_assoc($credit_result)) $total_credit += $r['amount']; }
+foreach($all_received as $r) $total_payment_received += $r['amount'];
+foreach($all_paid as $r) $total_payment_paid += $r['amount'];
 ?>
 
 <?php include('../includes/log.php'); ?>
@@ -229,6 +397,14 @@ if($credit_result) { mysqli_data_seek($credit_result, 0); while($r = mysqli_fetc
         <div class="summary-card card-credit">
             <i class="fas fa-credit-card"></i>
             <div><small>Credit Sales</small><strong>Rs <?php echo number_format($total_credit, 2); ?></strong></div>
+        </div>
+        <div class="summary-card card-received">
+            <i class="fas fa-hand-holding-dollar"></i>
+            <div><small>Received</small><strong>Rs <?php echo number_format($total_payment_received, 2); ?></strong></div>
+        </div>
+        <div class="summary-card card-paid">
+            <i class="fas fa-money-bill-wave"></i>
+            <div><small>Paid</small><strong>Rs <?php echo number_format($total_payment_paid, 2); ?></strong></div>
         </div>
     </div>
 
@@ -506,8 +682,201 @@ if($credit_result) { mysqli_data_seek($credit_result, 0); while($r = mysqli_fetc
         </div>
     </div>
 
+    <!-- Payment Received -->
+    <div class="section-card">
+        <div class="section-header" style="background: linear-gradient(135deg, #17a2b8 0%, #0f6c82 100%);">
+            <i class="fas fa-hand-holding-dollar"></i>
+            <h4>Payment Received</h4>
+        </div>
+        <div class="section-body">
+            <div class="table-responsive">
+                <table class="data-table">
+                    <thead>
+                        <tr>
+                            <th>Type</th>
+                            <th>Party Name</th>
+                            <th>Amount</th>
+                            <th>Method</th>
+                            <th>Notes</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <?php
+                        foreach($all_received as $pr):
+                        ?>
+                        <tr>
+                            <td>
+                                <input type="hidden" name="pr_type[<?php echo $pr['id']; ?>]" value="<?php echo $pr['record_type']; ?>">
+                                <span class="type-badge badge-<?php echo $pr['record_type']; ?>"><?php echo $pr['record_type'] == 'customer' ? 'Customer' : 'GP'; ?></span>
+                            </td>
+                            <td><?php echo $pr['party_name'] ?? '-'; ?></td>
+                            <td>
+                                <input type="number" name="pr_amount[<?php echo $pr['id']; ?>]" 
+                                       value="<?php echo $pr['amount']; ?>" step="0.01" class="inline-input">
+                            </td>
+                            <td>
+                                <select name="pr_method[<?php echo $pr['id']; ?>]" class="inline-input">
+                                    <option value="cash" <?php if($pr['payment_method']=='cash') echo 'selected'; ?>>Cash</option>
+                                    <option value="bank" <?php if($pr['payment_method']=='bank') echo 'selected'; ?>>Bank</option>
+                                </select>
+                            </td>
+                            <td>
+                                <input type="text" name="pr_notes[<?php echo $pr['id']; ?>]" 
+                                       value="<?php echo htmlspecialchars($pr['notes'] ?? $pr['description'] ?? ''); ?>" class="inline-input">
+                            </td>
+                        </tr>
+                        <?php endforeach; ?>
+                        <!-- Add New Row -->
+                        <tr class="add-row" id="addPaymentReceivedRow" style="display:none;">
+                            <td>
+                                <select name="new_pr_type[]" class="inline-input" onchange="togglePrParty(this)">
+                                    <option value="customer">Customer</option>
+                                    <option value="gp">General Party</option>
+                                </select>
+                            </td>
+                            <td class="pr-party-cell">
+                                <select name="new_pr_party[]" class="inline-input pr-customer-select">
+                                    <option value="">-- Customer --</option>
+                                    <?php if($all_customers) { mysqli_data_seek($all_customers, 0); while($c = mysqli_fetch_assoc($all_customers)): ?>
+                                    <option value="<?php echo $c['id']; ?>"><?php echo $c['name']; ?></option>
+                                    <?php endwhile; } ?>
+                                </select>
+                                <select name="new_pr_party[]" class="inline-input pr-gp-select" style="display:none;">
+                                    <option value="">-- General Party --</option>
+                                    <?php if($all_gps) { mysqli_data_seek($all_gps, 0); while($g = mysqli_fetch_assoc($all_gps)): ?>
+                                    <option value="<?php echo $g['id']; ?>"><?php echo $g['gp_name']; ?></option>
+                                    <?php endwhile; } ?>
+                                </select>
+                            </td>
+                            <td><input type="number" name="new_pr_amount[]" step="0.01" class="inline-input" placeholder="Amount"></td>
+                            <td>
+                                <select name="new_pr_method[]" class="inline-input">
+                                    <option value="cash">Cash</option>
+                                    <option value="bank">Bank</option>
+                                </select>
+                            </td>
+                            <td><input type="text" name="new_pr_notes[]" class="inline-input" placeholder="Notes"></td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+            <div class="section-footer">
+                <button type="button" class="btn-add" onclick="document.getElementById('addPaymentReceivedRow').style.display='table-row'; this.style.display='none';">
+                    <i class="fas fa-plus"></i> Add Payment Received
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Payments Paid -->
+    <div class="section-card">
+        <div class="section-header" style="background: linear-gradient(135deg, #fd7e14 0%, #c25e0a 100%);">
+            <i class="fas fa-money-bill-wave"></i>
+            <h4>Payments Paid</h4>
+        </div>
+        <div class="section-body">
+            <div class="table-responsive">
+                <table class="data-table">
+                    <thead>
+                        <tr>
+                            <th>Type</th>
+                            <th>Party Name</th>
+                            <th>Amount</th>
+                            <th>Method</th>
+                            <th>Notes</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <?php foreach($all_paid as $pp): ?>
+                        <tr>
+                            <td>
+                                <input type="hidden" name="pp_type[<?php echo $pp['id']; ?>]" value="<?php echo $pp['record_type']; ?>">
+                                <?php
+                                $badge_label = '';
+                                switch($pp['record_type']) {
+                                    case 'supplier': $badge_label = 'Supplier'; break;
+                                    case 'gp': $badge_label = 'GP'; break;
+                                    case 'employee': $badge_label = 'Employee'; break;
+                                    case 'customer': $badge_label = 'Cash'; break;
+                                }
+                                ?>
+                                <span class="type-badge badge-<?php echo $pp['record_type']; ?>"><?php echo $badge_label; ?></span>
+                            </td>
+                            <td><?php echo $pp['party_name'] ?? '-'; ?></td>
+                            <td>
+                                <input type="number" name="pp_amount[<?php echo $pp['id']; ?>]" 
+                                       value="<?php echo $pp['amount']; ?>" step="0.01" class="inline-input">
+                            </td>
+                            <td>
+                                <select name="pp_method[<?php echo $pp['id']; ?>]" class="inline-input">
+                                    <option value="cash" <?php if($pp['payment_method']=='cash') echo 'selected'; ?>>Cash</option>
+                                    <option value="bank" <?php if($pp['payment_method']=='bank') echo 'selected'; ?>>Bank</option>
+                                </select>
+                            </td>
+                            <td>
+                                <input type="text" name="pp_notes[<?php echo $pp['id']; ?>]" 
+                                       value="<?php echo htmlspecialchars($pp['notes'] ?? $pp['description'] ?? ''); ?>" class="inline-input">
+                            </td>
+                        </tr>
+                        <?php endforeach; ?>
+                        <!-- Add New Row -->
+                        <tr class="add-row" id="addPaymentPaidRow" style="display:none;">
+                            <td>
+                                <select name="new_pp_type[]" class="inline-input" onchange="togglePpParty(this)">
+                                    <option value="supplier">Supplier</option>
+                                    <option value="gp">General Party</option>
+                                    <option value="employee">Employee</option>
+                                    <option value="customer">Direct Cash</option>
+                                </select>
+                            </td>
+                            <td class="pp-party-cell">
+                                <select name="new_pp_party[]" class="inline-input pp-supplier-select">
+                                    <option value="">-- Supplier --</option>
+                                    <?php if($all_suppliers) { mysqli_data_seek($all_suppliers, 0); while($s = mysqli_fetch_assoc($all_suppliers)): ?>
+                                    <option value="<?php echo $s['id']; ?>"><?php echo $s['name']; ?></option>
+                                    <?php endwhile; } ?>
+                                </select>
+                                <select name="new_pp_party[]" class="inline-input pp-gp-select" style="display:none;">
+                                    <option value="">-- General Party --</option>
+                                    <?php if($all_gps) { mysqli_data_seek($all_gps, 0); while($g = mysqli_fetch_assoc($all_gps)): ?>
+                                    <option value="<?php echo $g['id']; ?>"><?php echo $g['gp_name']; ?></option>
+                                    <?php endwhile; } ?>
+                                </select>
+                                <select name="new_pp_party[]" class="inline-input pp-employee-select" style="display:none;">
+                                    <option value="">-- Employee --</option>
+                                    <?php if($all_employees) { mysqli_data_seek($all_employees, 0); while($e = mysqli_fetch_assoc($all_employees)): ?>
+                                    <option value="<?php echo $e['id']; ?>"><?php echo $e['employee_name']; ?></option>
+                                    <?php endwhile; } ?>
+                                </select>
+                                <select name="new_pp_party[]" class="inline-input pp-customer-select" style="display:none;">
+                                    <option value="">-- Customer --</option>
+                                    <?php if($all_customers) { mysqli_data_seek($all_customers, 0); while($c = mysqli_fetch_assoc($all_customers)): ?>
+                                    <option value="<?php echo $c['id']; ?>"><?php echo $c['name']; ?></option>
+                                    <?php endwhile; } ?>
+                                </select>
+                            </td>
+                            <td><input type="number" name="new_pp_amount[]" step="0.01" class="inline-input" placeholder="Amount"></td>
+                            <td>
+                                <select name="new_pp_method[]" class="inline-input">
+                                    <option value="cash">Cash</option>
+                                    <option value="bank">Bank</option>
+                                </select>
+                            </td>
+                            <td><input type="text" name="new_pp_notes[]" class="inline-input" placeholder="Notes"></td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+            <div class="section-footer">
+                <button type="button" class="btn-add" onclick="document.getElementById('addPaymentPaidRow').style.display='table-row'; this.style.display='none';">
+                    <i class="fas fa-plus"></i> Add Payment Paid
+                </button>
+            </div>
+        </div>
+    </div>
+
     <!-- No data -->
-    <?php if((!$nozzle_result || mysqli_num_rows($nozzle_result) == 0) && (!$purchase_result || mysqli_num_rows($purchase_result) == 0) && (!$expense_result || mysqli_num_rows($expense_result) == 0) && (!$credit_result || mysqli_num_rows($credit_result) == 0)): ?>
+    <?php if((!$nozzle_result || mysqli_num_rows($nozzle_result) == 0) && (!$purchase_result || mysqli_num_rows($purchase_result) == 0) && (!$expense_result || mysqli_num_rows($expense_result) == 0) && (!$credit_result || mysqli_num_rows($credit_result) == 0) && count($all_received) == 0 && count($all_paid) == 0): ?>
     <div class="no-data">
         <i class="fas fa-inbox"></i>
         <p>No records found for this shift date (<?php echo $shift_date; ?>)</p>
@@ -581,7 +950,7 @@ h2,h3,h4,h5 { font-family:'Poppins',sans-serif; font-weight:600; }
 /* Summary Cards */
 .summary-row {
     display: grid;
-    grid-template-columns: repeat(4, 1fr);
+    grid-template-columns: repeat(6, 1fr);
     gap: 14px;
     margin-bottom: 20px;
 }
@@ -603,6 +972,8 @@ h2,h3,h4,h5 { font-family:'Poppins',sans-serif; font-weight:600; }
 .card-purchase i { color:#fd7e14; }
 .card-expense i { color:#dc3545; }
 .card-credit i { color:#6f42c1; }
+.card-received i { color:#17a2b8; }
+.card-paid i { color:#fd7e14; }
 
 /* Section Cards */
 .section-card {
@@ -744,7 +1115,7 @@ h2,h3,h4,h5 { font-family:'Poppins',sans-serif; font-weight:600; }
 /* Responsive */
 @media (max-width:768px) {
     .reopen-header { flex-direction:column; text-align:center; gap:10px; }
-    .summary-row { grid-template-columns:repeat(2,1fr); }
+    .summary-row { grid-template-columns:repeat(3,1fr); }
     .action-bar { flex-direction:column; }
     .btn-save, .btn-cancel { width:100%; justify-content:center; }
 }
@@ -757,6 +1128,57 @@ h2,h3,h4,h5 { font-family:'Poppins',sans-serif; font-weight:600; }
 ::-webkit-scrollbar-track { background:#f1f1f1; border-radius:10px; }
 ::-webkit-scrollbar-thumb { background:#A04657; border-radius:10px; }
 ::-webkit-scrollbar-thumb:hover { background:#6b2a36; }
+
+/* Type Badges */
+.type-badge {
+    display:inline-block;
+    padding:3px 10px;
+    border-radius:12px;
+    font-size:10px;
+    font-weight:700;
+    text-transform:uppercase;
+    letter-spacing:0.5px;
+}
+.badge-customer { background:#e3f2fd; color:#1565c0; }
+.badge-gp { background:#fff3e0; color:#e65100; }
+.badge-supplier { background:#fce4ec; color:#c62828; }
+.badge-employee { background:#e8f5e9; color:#2e7d32; }
 </style>
+
+<script>
+function togglePrParty(sel) {
+    var row = sel.closest('tr');
+    var custSelect = row.querySelector('.pr-customer-select');
+    var gpSelect = row.querySelector('.pr-gp-select');
+    if(sel.value === 'gp') {
+        custSelect.style.display = 'none';
+        custSelect.removeAttribute('name');
+        gpSelect.style.display = '';
+        gpSelect.name = 'new_pr_party[]';
+    } else {
+        gpSelect.style.display = 'none';
+        gpSelect.removeAttribute('name');
+        custSelect.style.display = '';
+        custSelect.name = 'new_pr_party[]';
+    }
+}
+
+function togglePpParty(sel) {
+    var row = sel.closest('tr');
+    var all = ['supplier','gp','employee','customer'];
+    all.forEach(function(t) {
+        var el = row.querySelector('.pp-' + t + '-select');
+        if(el) {
+            if(t === sel.value) {
+                el.style.display = '';
+                el.name = 'new_pp_party[]';
+            } else {
+                el.style.display = 'none';
+                el.removeAttribute('name');
+            }
+        }
+    });
+}
+</script>
 
 <?php include('../includes/ft.php'); ?>
