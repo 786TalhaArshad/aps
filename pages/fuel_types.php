@@ -85,6 +85,14 @@ if(isset($_GET['delete'])) {
 $sql = "SELECT * FROM fuel_types ORDER BY id DESC";
 $result = mysqli_query($conn, $sql);
 
+// Get closing stock per fuel type (sum of current_stock from tanks)
+$stock_sql = "SELECT fuel_type_id, SUM(current_stock) as total_stock FROM tanks GROUP BY fuel_type_id";
+$stock_result = mysqli_query($conn, $stock_sql);
+$stock_by_fuel = [];
+while($sr = mysqli_fetch_assoc($stock_result)) {
+    $stock_by_fuel[$sr['fuel_type_id']] = $sr['total_stock'];
+}
+
 // Calculate statistics
 $total_fuel_types = mysqli_num_rows($result);
 $total_profit = 0;
@@ -238,8 +246,11 @@ if($total_fuel_types > 0) {
                             <th>Fuel Name</th>
                             <th>Sale Price</th>
                             <th>Purchase Price</th>
+                            <th>Closing Stock</th>
                             <th>Profit/L</th>
                             <th>Profit %</th>
+                            <th>Total Profit</th>
+                            <th>Stock Value</th>
                             <th>Date Added</th>
                             <th>Actions</th>
                         </tr>
@@ -264,7 +275,13 @@ if($total_fuel_types > 0) {
                                     </div>
                                     <td data-label="Purchase Price">
                                         <span class="price-purchase">Rs <?php echo number_format($row['purchase_price'], 2); ?></span>
-                                    </div>
+                                    </td>
+                                    <td data-label="Closing Stock">
+                                        <?php 
+                                        $closing_stock = isset($stock_by_fuel[$row['id']]) ? $stock_by_fuel[$row['id']] : 0;
+                                        echo '<span style="font-weight:600;">' . number_format($closing_stock, 2) . ' L</span>';
+                                        ?>
+                                    </td>
                                     <td data-label="Profit/L">
                                         <span class="<?php echo $profit_class; ?>">
                                             <i class="fas <?php echo $profit > 0 ? 'fa-arrow-up' : ($profit < 0 ? 'fa-arrow-down' : 'fa-minus'); ?>"></i>
@@ -273,7 +290,21 @@ if($total_fuel_types > 0) {
                                     </div>
                                     <td data-label="Profit %">
                                         <span class="<?php echo $profit_class; ?>"><?php echo number_format($profit_percent, 1); ?>%</span>
-                                    </div>
+                                    </td>
+                                    <td data-label="Total Profit">
+                                        <?php
+                                        $closing_stock = isset($stock_by_fuel[$row['id']]) ? $stock_by_fuel[$row['id']] : 0;
+                                        $total_profit_stock = $profit * $closing_stock;
+                                        $tp_class = $total_profit_stock > 0 ? 'profit-positive' : ($total_profit_stock < 0 ? 'profit-negative' : '');
+                                        ?>
+                                        <span class="<?php echo $tp_class; ?>">Rs <?php echo number_format($total_profit_stock, 2); ?></span>
+                                    </td>
+                                    <td data-label="Stock Value">
+                                        <?php
+                                        $stock_value = $row['sale_price'] * $closing_stock;
+                                        ?>
+                                        <span style="color:#6f42c1; font-weight:700;">Rs <?php echo number_format($stock_value, 2); ?></span>
+                                    </td>
                                     <td data-label="Date Added">
                                         <small><?php echo date('d-m-Y', strtotime($row['date_time'])); ?></small>
                                     </div>
@@ -285,7 +316,8 @@ if($total_fuel_types > 0) {
                                                     data-id="<?php echo $row['id']; ?>" 
                                                     data-name="<?php echo htmlspecialchars($row['name']); ?>" 
                                                     data-sale-price="<?php echo $row['sale_price']; ?>"
-                                                    data-purchase-price="<?php echo $row['purchase_price']; ?>">
+                                                    data-purchase-price="<?php echo $row['purchase_price']; ?>"
+                                                    data-closing-stock="<?php echo $closing_stock; ?>">
                                                 <i class="fas fa-edit"></i>
                                             </button>
                                             <a href="?delete=<?php echo $row['id']; ?>" 
@@ -299,7 +331,7 @@ if($total_fuel_types > 0) {
                             <?php endforeach; ?>
                         <?php else: ?>
                             <tr>
-                                <td colspan="8" class="empty-state">
+                                <td colspan="11" class="empty-state">
                                     <i class="fas fa-database"></i>
                                     <p>No fuel types found</p>
                                     <small>Click "Add New Fuel Type" to get started</small>
@@ -356,6 +388,32 @@ if($total_fuel_types > 0) {
                         <div class="preview-row">
                             <span>Profit Percentage:</span>
                             <strong id="profitPercentPreview">0%</strong>
+                        </div>
+                    </div>
+                    
+                    <input type="hidden" id="modal_old_sale_price" value="">
+                    <input type="hidden" id="modal_closing_stock" value="">
+                    
+                    <div class="stock-value-box" id="stockValueBox" style="display:none;">
+                        <div class="info-title"><i class="fas fa-scale-balanced"></i> Closing Stock Value (Sale Price Impact)</div>
+                        <div class="stock-cards">
+                            <div class="stock-card old">
+                                <div class="stock-card-label">Pehle (Old Rate)</div>
+                                <div class="stock-card-rate" id="svOldRate">Rs 0/L</div>
+                                <div class="stock-card-qty" id="svStockQty">0 L</div>
+                                <div class="stock-card-total" id="svOldValue">Rs 0</div>
+                            </div>
+                            <div class="stock-card-arrow"><i class="fas fa-arrow-right"></i></div>
+                            <div class="stock-card new">
+                                <div class="stock-card-label">Ab (New Rate)</div>
+                                <div class="stock-card-rate" id="svNewRate">Rs 0/L</div>
+                                <div class="stock-card-qty" id="svStockQty2">0 L</div>
+                                <div class="stock-card-total" id="svNewValue">Rs 0</div>
+                            </div>
+                        </div>
+                        <div class="stock-diff-row" id="svDiffRow">
+                            <span>Difference:</span>
+                            <strong id="svDiff">Rs 0</strong>
                         </div>
                     </div>
                 </div>
@@ -915,6 +973,78 @@ h1, h2, h3, h4, h5, h6,
     border-left: 3px solid #A04657;
 }
 
+.stock-value-box {
+    background: #f8f9fc;
+    border-radius: 10px;
+    padding: 12px;
+    margin-top: 12px;
+    border: 2px solid #e2e8f0;
+}
+.stock-value-box .info-title {
+    font-weight: 700;
+    color: #6f42c1;
+    margin-bottom: 10px;
+    font-size: 11px;
+}
+.stock-cards {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+.stock-card {
+    flex: 1;
+    border-radius: 10px;
+    padding: 10px;
+    text-align: center;
+}
+.stock-card.old {
+    background: #fff3e0;
+    border: 1px solid #ffe0b2;
+}
+.stock-card.new {
+    background: #e8f5e9;
+    border: 1px solid #c8e6c9;
+}
+.stock-card-label {
+    font-size: 10px;
+    font-weight: 700;
+    color: #64748b;
+    margin-bottom: 4px;
+}
+.stock-card-rate {
+    font-size: 12px;
+    font-weight: 600;
+    color: #333;
+}
+.stock-card-qty {
+    font-size: 10px;
+    color: #888;
+    margin: 2px 0;
+}
+.stock-card-total {
+    font-size: 16px;
+    font-weight: 800;
+    color: #1a2a3a;
+}
+.stock-card.old .stock-card-total { color: #e65100; }
+.stock-card.new .stock-card-total { color: #2e7d32; }
+.stock-card-arrow {
+    font-size: 18px;
+    color: #A04657;
+    font-weight: 700;
+}
+.stock-diff-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-top: 8px;
+    padding: 8px 10px;
+    background: #e8f5e9;
+    border-radius: 8px;
+    font-size: 12px;
+    font-weight: 600;
+}
+
 .modal-footer {
     padding: 15px 20px;
     border-top: 1px solid #f0f0f0;
@@ -1123,14 +1253,55 @@ h1, h2, h3, h4, h5, h6,
             const fuelName = button.getAttribute('data-name');
             const salePrice = button.getAttribute('data-sale-price');
             const purchasePrice = button.getAttribute('data-purchase-price');
+            const closingStock = parseFloat(button.getAttribute('data-closing-stock')) || 0;
             
             document.getElementById('modal_fuel_id').value = fuelId;
             document.getElementById('modal_fuel_name').innerHTML = fuelName;
             document.getElementById('modal_sale_price').value = salePrice;
             document.getElementById('modal_purchase_price').value = purchasePrice;
+            document.getElementById('modal_old_sale_price').value = salePrice;
+            document.getElementById('modal_closing_stock').value = closingStock;
             
             updateProfitPreview();
+            updateStockValue();
         });
+    }
+
+    function updateStockValue() {
+        const oldRate = parseFloat(document.getElementById('modal_old_sale_price')?.value) || 0;
+        const newRate = parseFloat(document.getElementById('modal_sale_price')?.value) || 0;
+        const stock = parseFloat(document.getElementById('modal_closing_stock')?.value) || 0;
+        const box = document.getElementById('stockValueBox');
+        
+        if(stock > 0 && oldRate > 0) {
+            const oldValue = stock * oldRate;
+            const newValue = stock * newRate;
+            const diff = newValue - oldValue;
+            
+            document.getElementById('svStockQty').innerHTML = numberFormat(stock) + ' L';
+            document.getElementById('svStockQty2').innerHTML = numberFormat(stock) + ' L';
+            document.getElementById('svOldRate').innerHTML = 'Rs ' + oldRate.toFixed(2) + '/L';
+            document.getElementById('svNewRate').innerHTML = 'Rs ' + newRate.toFixed(2) + '/L';
+            document.getElementById('svOldValue').innerHTML = 'Rs ' + numberFormat(oldValue);
+            document.getElementById('svNewValue').innerHTML = 'Rs ' + numberFormat(newValue);
+            
+            const diffEl = document.getElementById('svDiff');
+            const diffRow = document.getElementById('svDiffRow');
+            if(diff > 0) {
+                diffEl.innerHTML = '<span style="color:#28a745;">+ Rs ' + numberFormat(diff) + ' (GAIN)</span>';
+                diffRow.style.background = '#e8f5e9';
+            } else if(diff < 0) {
+                diffEl.innerHTML = '<span style="color:#dc3545;">- Rs ' + numberFormat(Math.abs(diff)) + ' (LOSS)</span>';
+                diffRow.style.background = '#ffebee';
+            } else {
+                diffEl.innerHTML = '<span style="color:#64748b;">Rs 0 (No change)</span>';
+                diffRow.style.background = '#f1f5f9';
+            }
+            
+            box.style.display = 'block';
+        } else {
+            box.style.display = 'none';
+        }
     }
 
     function updateProfitPreview() {
@@ -1160,7 +1331,7 @@ h1, h2, h3, h4, h5, h6,
     const modalSalePrice = document.getElementById('modal_sale_price');
     const modalPurchasePrice = document.getElementById('modal_purchase_price');
     
-    if(modalSalePrice) modalSalePrice.addEventListener('input', updateProfitPreview);
+    if(modalSalePrice) modalSalePrice.addEventListener('input', function() { updateProfitPreview(); updateStockValue(); });
     if(modalPurchasePrice) modalPurchasePrice.addEventListener('input', updateProfitPreview);
 </script>
 

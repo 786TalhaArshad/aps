@@ -19,7 +19,7 @@ aps/
 │   ├── tx.php           # Empty (unused)
 │   └── dip_callibration.php  # Dip→volume functions (chart + linear fallback)
 ├── atrmarke_New_aps.sql # DB dump (MySQL import, database name: aps)
-├── pages/               # 65 feature pages (all business logic)
+├── pages/               # 66 feature pages (all business logic)
 └── assets/images/       # logo.jpeg, shell.png
 ```
 
@@ -38,7 +38,7 @@ include('../includes/ft.php');    // closes .content-wrapper, #content, </body>,
 ```
 
 - `log.php`, `sd.php`, `ft.php` are HTML template fragments, not PHP classes.
-- 58 of 65 pages follow the full pattern. Exceptions: 4 action-only pages (`gp_paid_delete.php`, `gp_received_delete.php`, `gp_receivable_delete.php`, `manual_entry_delete.php`) that just redirect, `lube_sale_invoice.php` (standalone print layout), `get_volume_from_dip.php` (utility function file), `general_party_ledger.php` (empty).
+- 59 of 66 pages follow the full pattern. Exceptions: 4 action-only pages (`gp_paid_delete.php`, `gp_received_delete.php`, `gp_receivable_delete.php`, `manual_entry_delete.php`) that just redirect, `lube_sale_invoice.php` (standalone print layout), `get_volume_from_dip.php` (utility function file), `general_party_ledger.php` (empty).
 - `sd.php` uses `strpos($_SERVER['PHP_SELF'], '/pages/')` for path-aware links — all sidebar links have two variants (root vs pages/).
 - **Sidebar link mismatch**: "Daily Cash" in the desktop sidebar resolves to `shift_cashbook.php` from pages/ but `pages/cash_book.php` from root — these are different files (853 lines vs 1864 lines) with different content. The mobile nav "Cash" link always goes to `cash_book.php` from both contexts, adding a third behavioral difference.
 
@@ -93,6 +93,7 @@ Expenses query tries `amount` column first, falls back to `expense_amount` (`ind
 ## Notable pages beyond basic CRUD
 
 - `shift_close.php` — closes a shift, linked from `shift_open.php`
+- `shift_reopen.php` — reopens a closed shift with new nozzle readings (1184 lines, complex)
 - `shift_cashbook.php` — per-shift cashbook (entries auto-populated on transactions)
 - `rate_revision.php` / `rate_revision_report.php` — fuel price change gain/loss calculation
 - `manual_entry.php` / `manual_entries_list.php` — manual fuel delivery entries

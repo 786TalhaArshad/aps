@@ -21,8 +21,8 @@ if($_SERVER["REQUEST_METHOD"] == "POST" && isset($_POST['add_supplier'])) {
     
     if(empty($name) || empty($phone)) {
         $error_message = "Name and Phone are required!";
-    } elseif(!is_numeric($opening_balance) || $opening_balance < 0) {
-        $error_message = "Opening balance must be a valid positive number!";
+    } elseif(!is_numeric($opening_balance)) {
+        $error_message = "Opening balance must be a valid number!";
     } else {
         $sql = "INSERT INTO suppliers (name, contact_person, phone, email, address, opening_balance, current_balance, date_time) 
                 VALUES ('$name', '$contact_person', '$phone', '$email', '$address', '$opening_balance', '$opening_balance', '$date_time')";
@@ -182,7 +182,7 @@ mysqli_data_seek($result, 0);
                     <div class="input-group-custom">
                         <label><i class="fas fa-rupee-sign"></i> Opening Balance (Rs)</label>
                         <input type="number" step="0.01" name="opening_balance" class="form-control-modern" value="0" placeholder="0.00">
-                        <small class="input-help">Previous outstanding balance (if any)</small>
+                        <small class="input-help">Positive = we owe supplier, Negative = supplier owes us (advance)</small>
                     </div>
                     
                     <div class="balance-preview" id="balancePreview" style="display: none;">
@@ -894,11 +894,16 @@ const previewStatus = document.getElementById('previewStatus');
 function updateBalancePreview() {
     let balance = parseFloat(balanceInput?.value) || 0;
     
-    if(balance > 0 && balancePreview) {
+    if(balance !== 0 && balancePreview) {
         balancePreview.style.display = 'block';
         previewAmount.innerHTML = 'Rs ' + balance.toFixed(2);
-        previewStatus.innerHTML = 'Due (Previous outstanding)';
-        previewStatus.style.color = '#dc3545';
+        if(balance > 0) {
+            previewStatus.innerHTML = 'Due (We owe supplier)';
+            previewStatus.style.color = '#dc3545';
+        } else {
+            previewStatus.innerHTML = 'Advance (Supplier owes us)';
+            previewStatus.style.color = '#28a745';
+        }
     } else if(balancePreview) {
         balancePreview.style.display = 'none';
     }

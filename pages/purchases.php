@@ -10,6 +10,16 @@ include('../includes/db.php');
 $success_message = "";
 $error_message = "";
 
+// Flash messages from redirect
+if(isset($_SESSION['flash_success'])) {
+    $success_message = $_SESSION['flash_success'];
+    unset($_SESSION['flash_success']);
+}
+if(isset($_SESSION['flash_error'])) {
+    $error_message = $_SESSION['flash_error'];
+    unset($_SESSION['flash_error']);
+}
+
 // Get fuel types with purchase price
 $fuel_types_sql = "SELECT id, name, purchase_price, sale_price FROM fuel_types ORDER BY name";
 $fuel_types_result = mysqli_query($conn, $fuel_types_sql);
@@ -78,29 +88,6 @@ if($_SERVER["REQUEST_METHOD"] == "POST" && isset($_POST['add_purchase'])) {
                 $update_stock = "UPDATE tanks SET current_stock = current_stock + $quantity, purchase_stock = purchase_stock + $quantity WHERE id = '$tank_id'";
                 mysqli_query($conn, $update_stock);
 
-                // ─── Rate Gain/Loss on existing stock ───
-                $prev_rate_sql = "SELECT rate FROM purchases WHERE fuel_type_id='$fuel_type_id' AND id < $new_purchase_id ORDER BY id DESC LIMIT 1";
-                $prev_rate_result = mysqli_query($conn, $prev_rate_sql);
-                if($prev_rate_row = mysqli_fetch_assoc($prev_rate_result)) {
-                    $old_rate = floatval($prev_rate_row['rate']);
-                    // Stock before this purchase = current_stock AFTER update - quantity just added
-                    $stock_before_sql = "SELECT current_stock FROM tanks WHERE id='$tank_id'";
-                    $stock_before_res = mysqli_query($conn, $stock_before_sql);
-                    $stock_before_row = mysqli_fetch_assoc($stock_before_res);
-                    $stock_before = floatval($stock_before_row['current_stock']) - floatval($quantity);
-
-                    $rate_diff = floatval($old_rate) - floatval($rate);
-                    $gain_loss = $stock_before * $rate_diff;
-
-                    if($gain_loss != 0 && $stock_before > 0) {
-                        $gl_status = ($gain_loss > 0) ? 'GAIN' : 'LOSS';
-
-                        // Store in rate_revisions
-                        $rr_sql = "INSERT INTO rate_revisions (fuel_type_id, old_rate, new_rate, stock_quantity, gain_loss, status, date_time) VALUES ('$fuel_type_id', $old_rate, $rate, $stock_before, $gain_loss, '$gl_status', '$date_time')";
-                        mysqli_query($conn, $rr_sql);
-                    }
-                }
-
                 // Update supplier balance (add to current balance for credit purchases)
                 if($payment_method == 'credit') {
                     $update_supplier = "UPDATE suppliers SET current_balance = current_balance + $total_amount WHERE id = '$supplier_id'";
@@ -132,25 +119,23 @@ if($_SERVER["REQUEST_METHOD"] == "POST" && isset($_POST['add_purchase'])) {
                 
                 mysqli_commit($conn);
                 
-                $gain_loss_msg = "";
-                if(isset($gain_loss) && $gain_loss != 0 && $stock_before > 0) {
-                    $gl_status = ($gain_loss > 0) ? 'GAIN' : 'LOSS';
-                    $gain_loss_msg = " | Rate $gl_status: Rs " . number_format(abs($gain_loss), 2) . " added to cashbook.";
-                }
-
                 if($payment_method == 'credit') {
-                    $success_message = "Purchase added successfully! Amount added to supplier credit.$gain_loss_msg";
+                    $_SESSION['flash_success'] = "Purchase added successfully! Amount added to supplier credit.";
                 } elseif($payment_method == 'bank') {
-                    $success_message = "Purchase added successfully! Payment made via bank account.$gain_loss_msg";
+                    $_SESSION['flash_success'] = "Purchase added successfully! Payment made via bank account.";
                 } else {
-                    $success_message = "Purchase added successfully! Paid via cash.$gain_loss_msg";
+                    $_SESSION['flash_success'] = "Purchase added successfully! Paid via cash.";
                 }
+                header("Location: purchases.php");
+                exit();
             } else {
                 throw new Exception("Failed to add purchase");
             }
         } catch (Exception $e) {
             mysqli_rollback($conn);
-            $error_message = "Error: " . $e->getMessage();
+            $_SESSION['flash_error'] = "Error: " . $e->getMessage();
+            header("Location: purchases.php");
+            exit();
         }
     }
 }
@@ -251,13 +236,17 @@ if($_SERVER["REQUEST_METHOD"] == "POST" && isset($_POST['edit_purchase'])) {
                 }
                 
                 mysqli_commit($conn);
-                $success_message = "Purchase updated successfully!";
+                $_SESSION['flash_success'] = "Purchase updated successfully!";
+                header("Location: purchases.php");
+                exit();
             } else {
                 throw new Exception("Failed to update purchase");
             }
         } catch (Exception $e) {
             mysqli_rollback($conn);
-            $error_message = "Error: " . $e->getMessage();
+            $_SESSION['flash_error'] = "Error: " . $e->getMessage();
+            header("Location: purchases.php");
+            exit();
         }
     }
 }
@@ -304,13 +293,13 @@ if(isset($_GET['delete'])) {
             mysqli_query($conn, $delete_sql);
             
             mysqli_commit($conn);
-            $success_message = "Purchase deleted successfully! Stock and balances reversed.";
+            $_SESSION['flash_success'] = "Purchase deleted successfully! Stock and balances reversed.";
         } catch (Exception $e) {
             mysqli_rollback($conn);
-            $error_message = "Error: " . $e->getMessage();
+            $_SESSION['flash_error'] = "Error: " . $e->getMessage();
         }
     } else {
-        $error_message = "Purchase not found!";
+        $_SESSION['flash_error'] = "Purchase not found!";
     }
     
     header("Location: purchases.php");
@@ -326,6 +315,21 @@ $sql = "SELECT p.*, f.name as fuel_name, f.purchase_price, f.sale_price, t.tank_
         ORDER BY p.id DESC";
 $result = mysqli_query($conn, $sql);
 
+// Build avg_rate_map: running weighted average per fuel type (cumulative value / cumulative qty)
+$avg_rate_map = [];
+$avg_sql = "SELECT id, fuel_type_id, quantity, total_amount FROM purchases ORDER BY fuel_type_id, id";
+$avg_result = mysqli_query($conn, $avg_sql);
+$cumulative = []; // fuel_type_id => ['qty' => ..., 'amount' => ...]
+while($pr = mysqli_fetch_assoc($avg_result)) {
+    $fid = $pr['fuel_type_id'];
+    if(!isset($cumulative[$fid])) {
+        $cumulative[$fid] = ['qty' => 0, 'amount' => 0];
+    }
+    $cumulative[$fid]['qty'] += $pr['quantity'];
+    $cumulative[$fid]['amount'] += $pr['total_amount'];
+    $avg_rate_map[$pr['id']] = $cumulative[$fid]['amount'] / $cumulative[$fid]['qty'];
+}
+
 // Get purchase statistics
 $total_purchases = mysqli_num_rows($result);
 $total_quantity = 0;
@@ -337,35 +341,6 @@ while($row = mysqli_fetch_assoc($result)) {
     $total_amount_sum += $row['total_amount'];
 }
 mysqli_data_seek($result, 0);
-
-// Calculate Rate Gain/Loss for each purchase (chronological order)
-$gain_loss_map = [];
-$total_gain = 0;
-$total_loss = 0;
-$gl_last_rates = [];
-$gl_stock_tracker = [];
-
-$gl_sql = "SELECT p.id, p.fuel_type_id, p.tank_id, p.rate, p.quantity FROM purchases p ORDER BY p.id ASC";
-$gl_result = mysqli_query($conn, $gl_sql);
-if($gl_result) {
-    while($gl = mysqli_fetch_assoc($gl_result)) {
-        $fid = $gl['fuel_type_id'];
-        $tid = $gl['tank_id'];
-        $stock_before = $gl_stock_tracker[$tid] ?? 0;
-
-        if(isset($gl_last_rates[$fid])) {
-            $rate_diff = $gl_last_rates[$fid] - $gl['rate'];
-            $gain_loss = $stock_before * $rate_diff;
-            $gain_loss_map[$gl['id']] = $gain_loss;
-            if($gain_loss >= 0) $total_gain += $gain_loss; else $total_loss += abs($gain_loss);
-        } else {
-            $gain_loss_map[$gl['id']] = 0;
-        }
-
-        $gl_last_rates[$fid] = $gl['rate'];
-        $gl_stock_tracker[$tid] = $stock_before + $gl['quantity'];
-    }
-}
 
 // Get single purchase for edit
 $edit_purchase = null;
@@ -419,22 +394,6 @@ if(isset($_GET['edit'])) {
                 <h3><?php echo $total_purchases; ?></h3>
                 <p>Total Orders</p>
                 <span class="stat-trend">Purchase Records</span>
-            </div>
-        </div>
-        <div class="stat-card">
-            <div class="stat-icon" style="background:rgba(40,167,69,0.1);"><i class="fas fa-arrow-trend-up" style="color:#28a745;"></i></div>
-            <div class="stat-info">
-                <h3 style="color:#28a745;">Rs <?php echo number_format($total_gain, 2); ?></h3>
-                <p>Total Gain</p>
-                <span class="stat-trend">Rate Gain on Stock</span>
-            </div>
-        </div>
-        <div class="stat-card">
-            <div class="stat-icon" style="background:rgba(220,53,69,0.1);"><i class="fas fa-arrow-trend-down" style="color:#dc3545;"></i></div>
-            <div class="stat-info">
-                <h3 style="color:#dc3545;">Rs <?php echo number_format($total_loss, 2); ?></h3>
-                <p>Total Loss</p>
-                <span class="stat-trend">Rate Loss on Stock</span>
             </div>
         </div>
     </div>
@@ -697,8 +656,8 @@ if(isset($_GET['edit'])) {
                                 <th>Payment</th>
                                 <th>Quantity (L)</th>
                                 <th>Rate (Rs)</th>
+                                <th>Avg Rate</th>
                                 <th>Total (Rs)</th>
-                                <th>Rate Gain/Loss</th>
                                 <th>Date</th>
                                 <th>Actions</th>
                             </tr>
@@ -720,19 +679,17 @@ if(isset($_GET['edit'])) {
                                         </td>
                                         <td data-label="Quantity"><?php echo number_format($row['quantity'], 2); ?> L</td>
                                         <td data-label="Rate">Rs <?php echo number_format($row['rate'], 2); ?></td>
-                                        <td data-label="Total" class="total-amount-cell">Rs <?php echo number_format($row['total_amount'], 2); ?></td>
-                                        <td data-label="Rate Gain/Loss">
+                                        <td data-label="Avg Rate">
                                             <?php
-                                            $gl = $gain_loss_map[$row['id']] ?? 0;
-                                            if($gl > 0):
+                                            $avg = $avg_rate_map[$row['id']] ?? 0;
+                                            if($avg > 0) {
+                                                echo '<span style="color:#6f42c1; font-weight:600;">Rs ' . number_format($avg, 2) . '</span>';
+                                            } else {
+                                                echo '<span style="color:#94a3b8;">-</span>';
+                                            }
                                             ?>
-                                                <span style="color:#28a745; font-weight:700;">+ Rs <?php echo number_format($gl, 2); ?></span>
-                                            <?php elseif($gl < 0): ?>
-                                                <span style="color:#dc3545; font-weight:700;">- Rs <?php echo number_format(abs($gl), 2); ?></span>
-                                            <?php else: ?>
-                                                <span style="color:#94a3b8;">-</span>
-                                            <?php endif; ?>
                                         </td>
+                                        <td data-label="Total" class="total-amount-cell">Rs <?php echo number_format($row['total_amount'], 2); ?></td>
                                         <td data-label="Date"><?php echo date('d-m-Y', strtotime($row['date_time'])); ?></td>
                                         <td data-label="Actions">
                                             <div class="action-buttons">
