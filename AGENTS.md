@@ -19,7 +19,7 @@ aps/
 │   ├── tx.php           # Empty (unused)
 │   └── dip_callibration.php  # Dip→volume functions (chart + linear fallback)
 ├── atrmarke_New_aps.sql # DB dump (MySQL import, database name: aps)
-├── pages/               # 64 feature pages (all business logic)
+├── pages/               # 65 feature pages (all business logic)
 └── assets/images/       # logo.jpeg, shell.png
 ```
 
@@ -38,7 +38,9 @@ include('../includes/ft.php');    // closes .content-wrapper, #content, </body>,
 ```
 
 - `log.php`, `sd.php`, `ft.php` are HTML template fragments, not PHP classes.
+- 58 of 65 pages follow the full pattern. Exceptions: 4 action-only pages (`gp_paid_delete.php`, `gp_received_delete.php`, `gp_receivable_delete.php`, `manual_entry_delete.php`) that just redirect, `lube_sale_invoice.php` (standalone print layout), `get_volume_from_dip.php` (utility function file), `general_party_ledger.php` (empty).
 - `sd.php` uses `strpos($_SERVER['PHP_SELF'], '/pages/')` for path-aware links — all sidebar links have two variants (root vs pages/).
+- **Sidebar link mismatch**: "Daily Cash" in the desktop sidebar resolves to `shift_cashbook.php` from pages/ but `pages/cash_book.php` from root — these are different files (853 lines vs 1864 lines) with different content. The mobile nav "Cash" link always goes to `cash_book.php` from both contexts, adding a third behavioral difference.
 
 ## Shift logic (critical)
 
@@ -53,15 +55,15 @@ include('../includes/ft.php');    // closes .content-wrapper, #content, </body>,
 
 ## Quick Actions (dashboard)
 
-Circle buttons in `index.php:204-259` linking to:
-- Open Shift, Purchase (green), Nozzle Readings (teal), Lube Purchase (orange), Lube Sale (pink), Credit Sale (purple), Expense (red), Payment Receiving (cyan), Payments Paid (violet)
+Circle buttons in `index.php:204-271` linking to:
+- Open Shift, Purchase (green), Nozzle Readings (teal), Lube Purchase (orange), Lube Sale (pink), Credit Sale (purple), Expense (red), Payment Receiving (cyan), Payments Paid (violet), Dip Readings (teal), Shift Close (red)
 
 ## Auth & DB
 
 - MySQL `aps` / user `aps` / no password. Session-based. No CSRF.
 - Passwords: bcrypt hashes. Legacy plaintext upgraded on first successful login (`login.php:35-41`).
-- Username directly interpolated in SQL (`login.php:20`) — existing SQLi vulnerability.
-- DB charset: utf8mb4 throughout.
+- Username interpolated in SQL (`login.php:20`) with `mysqli_real_escape_string` — pattern is suboptimal (not parameterized) but not trivially exploitable.
+- No `mysqli_set_charset()` call in `db.php` — charset may be unset on the connection.
 
 ## Key tables
 
@@ -82,7 +84,7 @@ Cash Sales   = Total Sales − Credit Sales
 Net Cash     = Cash Sales − Expenses − Supplier Payments + Customer Recovery
 ```
 
-Expenses query tries `amount` column first, falls back to `expense_amount` (`index.php:43-48`) — both exist in the `expenses` table.
+Expenses query tries `amount` column first, falls back to `expense_amount` (`index.php:37-48`) — both exist in the `expenses` table.
 
 ## Calibration (`includes/dip_callibration.php`)
 
@@ -101,3 +103,6 @@ Expenses query tries `amount` column first, falls back to `expense_amount` (`ind
 ## No build system
 
 Plain PHP. No npm, Composer, bundler, tests, or CI. XAMPP Apache serves directly.
+
+- No `.gitignore` file — all files tracked include IDE artifacts if committed.
+- `pages/get_volume_from_dip.php` is an older duplicate of `includes/dip_callibration.php` — prefer the includes version.

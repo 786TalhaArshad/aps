@@ -240,9 +240,16 @@ $has_dip_readings = mysqli_num_rows($dip_readings_result) > 0;
                                                     <i class="fas fa-door-closed"></i>
                                                     Close
                                                 </a>
+                                            <?php else: ?>
+                                                <a href="shift_reopen.php?shift_id=<?php echo $row['id']; ?>" 
+                                                   class="btn-action btn-reopen" title="View & Edit Shift"
+                                                   onclick="return confirm('Open this closed shift for editing?');">
+                                                    <i class="fas fa-door-open"></i>
+                                                    Reopen
+                                                </a>
                                             <?php endif; ?>
                                         </div>
-                                    </div>
+                                    </td>
                                  </tr>
                                 <?php endwhile; ?>
                             <?php else: ?>
@@ -705,6 +712,17 @@ h1, h2, h3, h4, h5, h6,
 
 .btn-close:hover {
     background: #f39c12;
+    color: #fff;
+    transform: scale(1.03);
+}
+
+.btn-reopen {
+    background: #e8f5e9;
+    color: #28a745;
+}
+
+.btn-reopen:hover {
+    background: #28a745;
     color: #fff;
     transform: scale(1.03);
 }

@@ -72,10 +72,48 @@ if($_SERVER["REQUEST_METHOD"] == "POST" && isset($_POST['add_purchase'])) {
                     VALUES ('$fuel_type_id', '$tank_id', '$supplier_id', '$payment_method', '$quantity', '$rate', '$total_amount', '$do_number', '$description', '$date_time')";
             
             if(mysqli_query($conn, $sql)) {
+                $new_purchase_id = mysqli_insert_id($conn);
+
                 // Update tank stock
                 $update_stock = "UPDATE tanks SET current_stock = current_stock + $quantity, purchase_stock = purchase_stock + $quantity WHERE id = '$tank_id'";
                 mysqli_query($conn, $update_stock);
-                
+
+                // ─── Rate Gain/Loss on existing stock ───
+                $prev_rate_sql = "SELECT rate FROM purchases WHERE fuel_type_id='$fuel_type_id' AND id < $new_purchase_id ORDER BY id DESC LIMIT 1";
+                $prev_rate_result = mysqli_query($conn, $prev_rate_sql);
+                if($prev_rate_row = mysqli_fetch_assoc($prev_rate_result)) {
+                    $old_rate = floatval($prev_rate_row['rate']);
+                    // Stock before this purchase = current_stock AFTER update - quantity just added
+                    $stock_before_sql = "SELECT current_stock FROM tanks WHERE id='$tank_id'";
+                    $stock_before_res = mysqli_query($conn, $stock_before_sql);
+                    $stock_before_row = mysqli_fetch_assoc($stock_before_res);
+                    $stock_before = floatval($stock_before_row['current_stock']) - floatval($quantity);
+
+                    $rate_diff = floatval($rate) - $old_rate;
+                    $gain_loss = $stock_before * $rate_diff;
+
+                    if($gain_loss != 0 && $stock_before > 0) {
+                        $gl_status = ($gain_loss > 0) ? 'GAIN' : 'LOSS';
+
+                        // Store in rate_revisions
+                        $rr_sql = "INSERT INTO rate_revisions (fuel_type_id, old_rate, new_rate, stock_quantity, gain_loss, status, date_time) VALUES ('$fuel_type_id', $old_rate, $rate, $stock_before, $gain_loss, '$gl_status', '$date_time')";
+                        mysqli_query($conn, $rr_sql);
+
+                        // Add to shift cashbook (if open shift exists)
+                        $open_shift = mysqli_fetch_assoc(mysqli_query($conn, "SELECT id FROM shift_entries WHERE status='OPEN' ORDER BY id DESC LIMIT 1"));
+                        if($open_shift) {
+                            $cb_shift_id = $open_shift['id'];
+                            $cb_amount = abs($gain_loss);
+                            $cb_type = ($gain_loss > 0) ? 'inflow' : 'outflow';
+                            $fuel_name_row = mysqli_fetch_assoc(mysqli_query($conn, "SELECT name FROM fuel_types WHERE id='$fuel_type_id'"));
+                            $fuel_name = $fuel_name_row ? $fuel_name_row['name'] : 'Unknown';
+                            $cb_desc = "Rate $gl_status - $fuel_name: $stock_before L × Rs " . number_format($rate_diff, 2) . "/L diff";
+                            $cb_sql = "INSERT INTO shift_cashbook (shift_id, entry_type, amount, transaction_type, reference_id, reference_table, description, date_time, created_by) VALUES ($cb_shift_id, 'fuel_sale', $cb_amount, '$cb_type', $new_purchase_id, 'purchases', '$cb_desc', '$date_time', '" . mysqli_real_escape_string($conn, $_SESSION['username']) . "')";
+                            mysqli_query($conn, $cb_sql);
+                        }
+                    }
+                }
+
                 // Update supplier balance (add to current balance for credit purchases)
                 if($payment_method == 'credit') {
                     $update_supplier = "UPDATE suppliers SET current_balance = current_balance + $total_amount WHERE id = '$supplier_id'";
@@ -107,12 +145,18 @@ if($_SERVER["REQUEST_METHOD"] == "POST" && isset($_POST['add_purchase'])) {
                 
                 mysqli_commit($conn);
                 
+                $gain_loss_msg = "";
+                if(isset($gain_loss) && $gain_loss != 0 && $stock_before > 0) {
+                    $gl_status = ($gain_loss > 0) ? 'GAIN' : 'LOSS';
+                    $gain_loss_msg = " | Rate $gl_status: Rs " . number_format(abs($gain_loss), 2) . " added to cashbook.";
+                }
+
                 if($payment_method == 'credit') {
-                    $success_message = "Purchase added successfully! Amount added to supplier credit.";
+                    $success_message = "Purchase added successfully! Amount added to supplier credit.$gain_loss_msg";
                 } elseif($payment_method == 'bank') {
-                    $success_message = "Purchase added successfully! Payment made via bank account.";
+                    $success_message = "Purchase added successfully! Payment made via bank account.$gain_loss_msg";
                 } else {
-                    $success_message = "Purchase added successfully! Paid via cash.";
+                    $success_message = "Purchase added successfully! Paid via cash.$gain_loss_msg";
                 }
             } else {
                 throw new Exception("Failed to add purchase");
@@ -307,6 +351,35 @@ while($row = mysqli_fetch_assoc($result)) {
 }
 mysqli_data_seek($result, 0);
 
+// Calculate Rate Gain/Loss for each purchase (chronological order)
+$gain_loss_map = [];
+$total_gain = 0;
+$total_loss = 0;
+$gl_last_rates = [];
+$gl_stock_tracker = [];
+
+$gl_sql = "SELECT p.id, p.fuel_type_id, p.tank_id, p.rate, p.quantity FROM purchases p ORDER BY p.id ASC";
+$gl_result = mysqli_query($conn, $gl_sql);
+if($gl_result) {
+    while($gl = mysqli_fetch_assoc($gl_result)) {
+        $fid = $gl['fuel_type_id'];
+        $tid = $gl['tank_id'];
+        $stock_before = $gl_stock_tracker[$tid] ?? 0;
+
+        if(isset($gl_last_rates[$fid])) {
+            $rate_diff = $gl['rate'] - $gl_last_rates[$fid];
+            $gain_loss = $stock_before * $rate_diff;
+            $gain_loss_map[$gl['id']] = $gain_loss;
+            if($gain_loss >= 0) $total_gain += $gain_loss; else $total_loss += abs($gain_loss);
+        } else {
+            $gain_loss_map[$gl['id']] = 0;
+        }
+
+        $gl_last_rates[$fid] = $gl['rate'];
+        $gl_stock_tracker[$tid] = $stock_before + $gl['quantity'];
+    }
+}
+
 // Get single purchase for edit
 $edit_purchase = null;
 if(isset($_GET['edit'])) {
@@ -359,6 +432,22 @@ if(isset($_GET['edit'])) {
                 <h3><?php echo $total_purchases; ?></h3>
                 <p>Total Orders</p>
                 <span class="stat-trend">Purchase Records</span>
+            </div>
+        </div>
+        <div class="stat-card">
+            <div class="stat-icon" style="background:rgba(40,167,69,0.1);"><i class="fas fa-arrow-trend-up" style="color:#28a745;"></i></div>
+            <div class="stat-info">
+                <h3 style="color:#28a745;">Rs <?php echo number_format($total_gain, 2); ?></h3>
+                <p>Total Gain</p>
+                <span class="stat-trend">Rate Gain on Stock</span>
+            </div>
+        </div>
+        <div class="stat-card">
+            <div class="stat-icon" style="background:rgba(220,53,69,0.1);"><i class="fas fa-arrow-trend-down" style="color:#dc3545;"></i></div>
+            <div class="stat-info">
+                <h3 style="color:#dc3545;">Rs <?php echo number_format($total_loss, 2); ?></h3>
+                <p>Total Loss</p>
+                <span class="stat-trend">Rate Loss on Stock</span>
             </div>
         </div>
     </div>
@@ -416,7 +505,7 @@ if(isset($_GET['edit'])) {
                     
                     <div class="input-group-custom">
                         <label><i class="fas fa-tachometer-alt"></i> Select Tank <span class="required">*</span></label>
-                        <select name="tank_id" id="tank_id" class="form-control-modern" required onchange="updateStockInfo()">
+                        <select name="tank_id" id="tank_id" class="form-control-modern" required onchange="updateStockInfo(); compareRate();">
                             <option value="">-- Select Tank --</option>
                             <?php 
                             $tanks_sql = "SELECT t.id, t.tank_name, t.current_stock, t.capacity, f.name as fuel_name 
@@ -558,6 +647,30 @@ if(isset($_GET['edit'])) {
                         <input type="hidden" name="total_amount" id="total_amount_hidden">
                     </div>
                     
+                    <div class="rate-gainloss-box" id="rateGainLossBox" style="display:none;">
+                        <div class="info-title"><i class="fas fa-scale-balanced"></i> Rate Gain / Loss on Existing Stock</div>
+                        <div class="info-row">
+                            <span>Previous Rate:</span>
+                            <strong id="glPrevRate">-</strong>
+                        </div>
+                        <div class="info-row">
+                            <span>New Rate:</span>
+                            <strong id="glNewRate">-</strong>
+                        </div>
+                        <div class="info-row">
+                            <span>Rate Difference:</span>
+                            <strong id="glDiff">-</strong>
+                        </div>
+                        <div class="info-row">
+                            <span>Existing Tank Stock:</span>
+                            <strong id="glStock">-</strong>
+                        </div>
+                        <div class="info-row highlight">
+                            <span><i class="fas fa-scale-balanced"></i> Gain / Loss:</span>
+                            <strong id="glResult">-</strong>
+                        </div>
+                    </div>
+                    
                     <button type="submit" name="<?php echo isset($_GET['edit']) ? 'edit_purchase' : 'add_purchase'; ?>" class="btn-submit">
                         <i class="fas fa-save"></i> <?php echo isset($_GET['edit']) ? 'Update Purchase' : 'Record Purchase'; ?>
                     </button>
@@ -598,6 +711,7 @@ if(isset($_GET['edit'])) {
                                 <th>Quantity (L)</th>
                                 <th>Rate (Rs)</th>
                                 <th>Total (Rs)</th>
+                                <th>Rate Gain/Loss</th>
                                 <th>Date</th>
                                 <th>Actions</th>
                             </tr>
@@ -620,6 +734,18 @@ if(isset($_GET['edit'])) {
                                         <td data-label="Quantity"><?php echo number_format($row['quantity'], 2); ?> L</td>
                                         <td data-label="Rate">Rs <?php echo number_format($row['rate'], 2); ?></td>
                                         <td data-label="Total" class="total-amount-cell">Rs <?php echo number_format($row['total_amount'], 2); ?></td>
+                                        <td data-label="Rate Gain/Loss">
+                                            <?php
+                                            $gl = $gain_loss_map[$row['id']] ?? 0;
+                                            if($gl > 0):
+                                            ?>
+                                                <span style="color:#28a745; font-weight:700;">+ Rs <?php echo number_format($gl, 2); ?></span>
+                                            <?php elseif($gl < 0): ?>
+                                                <span style="color:#dc3545; font-weight:700;">- Rs <?php echo number_format(abs($gl), 2); ?></span>
+                                            <?php else: ?>
+                                                <span style="color:#94a3b8;">-</span>
+                                            <?php endif; ?>
+                                        </td>
                                         <td data-label="Date"><?php echo date('d-m-Y', strtotime($row['date_time'])); ?></td>
                                         <td data-label="Actions">
                                             <div class="action-buttons">
@@ -635,7 +761,7 @@ if(isset($_GET['edit'])) {
                                 <?php endwhile; ?>
                             <?php else: ?>
                                 <tr>
-                                    <td colspan="12" class="empty-state">
+                                    <td colspan="13" class="empty-state">
                                         <i class="fas fa-database"></i>
                                         <p>No purchase records found</p>
                                         <small>Click "Record New Purchase" to get started</small>
@@ -733,7 +859,7 @@ h1, h2, h3, h4, h5, h6,
 /* Statistics Cards */
 .stats-row {
     display: grid;
-    grid-template-columns: repeat(3, 1fr);
+    grid-template-columns: repeat(5, 1fr);
     gap: 16px;
     margin-bottom: 20px;
     width: 100%;
@@ -982,6 +1108,15 @@ textarea.form-control-modern {
     background: #e8f5e9;
     color: #2e7d32;
 }
+
+.rate-gainloss-box {
+    background: #f8fafc;
+    border-radius: 10px;
+    padding: 12px 14px;
+    margin-bottom: 16px;
+    border: 2px solid #e2e8f0;
+}
+.rate-gainloss-box .info-title { color:#6f42c1; }
 
 .total-amount {
     background: #d4edda;
@@ -1269,7 +1404,7 @@ textarea.form-control-modern {
 /* Responsive */
 @media (max-width: 1200px) {
     .stats-row {
-        grid-template-columns: repeat(2, 1fr);
+        grid-template-columns: repeat(3, 1fr);
     }
     .content-grid {
         grid-template-columns: 1fr;
@@ -1445,6 +1580,50 @@ function compareRate() {
     } else {
         compDiv.style.display = 'none';
     }
+    
+    // Rate Gain/Loss calculation
+    let glBox = document.getElementById('rateGainLossBox');
+    let tankSelect = document.getElementById('tank_id');
+    let selectedTank = tankSelect.options[tankSelect.selectedIndex];
+    let currentStock = parseFloat(selectedTank.getAttribute('data-current-stock')) || 0;
+    
+    if(lastRate && lastRate !== '' && currentRate > 0 && currentStock > 0) {
+        let lastRateVal = parseFloat(lastRate);
+        let rateDiff = currentRate - lastRateVal;
+        let gainLoss = currentStock * rateDiff;
+        let gainLossPercent = ((rateDiff / lastRateVal) * 100).toFixed(1);
+        
+        document.getElementById('glPrevRate').innerHTML = 'Rs ' + lastRateVal.toFixed(2) + '/L';
+        document.getElementById('glNewRate').innerHTML = 'Rs ' + currentRate.toFixed(2) + '/L';
+        
+        let diffEl = document.getElementById('glDiff');
+        if(rateDiff > 0) {
+            diffEl.innerHTML = '<span style="color:#28a745;">+Rs ' + rateDiff.toFixed(2) + '/L (+' + gainLossPercent + '%)</span>';
+        } else if(rateDiff < 0) {
+            diffEl.innerHTML = '<span style="color:#dc3545;">-Rs ' + Math.abs(rateDiff).toFixed(2) + '/L (' + gainLossPercent + '%)</span>';
+        } else {
+            diffEl.innerHTML = '<span style="color:#64748b;">Rs 0 (No change)</span>';
+        }
+        
+        document.getElementById('glStock').innerHTML = numberFormat(currentStock) + ' Liters';
+        
+        let resultEl = document.getElementById('glResult');
+        if(gainLoss > 0) {
+            resultEl.innerHTML = '<span style="color:#28a745; font-size:16px;">+ Rs ' + numberFormat(gainLoss) + ' (GAIN)</span>';
+        } else if(gainLoss < 0) {
+            resultEl.innerHTML = '<span style="color:#dc3545; font-size:16px;">- Rs ' + numberFormat(Math.abs(gainLoss)) + ' (LOSS)</span>';
+        } else {
+            resultEl.innerHTML = '<span style="color:#64748b;">Rs 0</span>';
+        }
+        
+        glBox.style.display = 'block';
+    } else {
+        glBox.style.display = 'none';
+    }
+}
+
+function numberFormat(num) {
+    return parseFloat(num).toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2});
 }
 
 // Calculate total amount
